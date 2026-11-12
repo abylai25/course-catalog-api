@@ -1,10 +1,13 @@
 """Exercise GraphQL limits and error masking without starting a server."""
 
+import logging
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
 from main import app
+
+logging.disable(logging.CRITICAL)
 
 client = TestClient(app)
 
@@ -46,7 +49,8 @@ for label, query, expected in dangerous_queries:
     errors = response.json().get("errors", [])
     ok = response.status_code == 200 and errors and expected.lower() in str(errors).lower()
     failed += not ok
-    print(f"{'ok' if ok else 'FAIL'} {label}: {errors or 'not rejected'}")
+    message = errors[0]["message"] if errors else "not rejected"
+    print(f"{'ok' if ok else 'FAIL'} {label}: {message}")
 
 with patch("services.like_course", side_effect=RuntimeError("private details")):
     response = client.post(
@@ -69,6 +73,7 @@ ok = (
     and "private details" not in str(masked)
 )
 failed += not ok
-print(f"{'ok' if ok else 'FAIL'} internal errors are masked: {masked}")
+message = masked[0]["message"] if masked else "no error returned"
+print(f"{'ok' if ok else 'FAIL'} internal errors are masked: {message}")
 
 raise SystemExit(bool(failed))

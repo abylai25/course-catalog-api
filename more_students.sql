@@ -27,5 +27,5 @@ INSERT INTO enrollments (course_id, student_id)
 SELECT c.cid, s.id
 FROM   (VALUES ('modern-frontend'), ('backend-fastapi')) AS c(cid)
 CROSS  JOIN students s
-WHERE  s.id BETWEEN 4 AND 20
+WHERE  s.email LIKE 's__@example.com'
 ON CONFLICT DO NOTHING;

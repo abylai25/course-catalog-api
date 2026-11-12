@@ -39,12 +39,12 @@ if graphql_response.status_code != 200 or graphql_response.json().get("errors"):
     raise SystemExit("GraphQL measurement request failed")
 
 print(
-    f"REST: {rest_sql_queries} SQL queries in "
-    f"{rest_round_trips} HTTP round trips"
+    f"REST: {rest_sql_queries} requests, {rest_round_trips} rounds, "
+    f"{rest_sql_queries} SQL queries ({rest_round_trips} HTTP requests)"
 )
 print(
-    f"GraphQL: {graphql_sql_queries} SQL queries in "
-    f"{graphql_round_trips} HTTP round trip"
+    f"GraphQL: {graphql_round_trips} request, {graphql_round_trips} round, "
+    f"{graphql_sql_queries} SQL queries"
 )
 if rest_sql_queries != 5 or rest_round_trips != 2 or graphql_round_trips != 1:
     raise SystemExit("Measured request counts do not match the lab target")

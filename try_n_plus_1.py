@@ -72,6 +72,16 @@ n_enrollments = len(data_b["data"]["enrollments"])
 print(f"Query A  students={n_students:<3}  SQL queries: {sql_a}")
 print(f"Query B  enrollments={n_enrollments:<3}  SQL queries: {sql_b}")
 
-if data_a.get("errors") or data_b.get("errors") or sql_a != 3 or sql_b != 3:
-    print("GraphQL errors detected or DataLoader query count was not 3.")
+if (
+    data_a.get("errors")
+    or data_b.get("errors")
+    or n_students != 20
+    or n_enrollments != 40
+    or sql_a != 3
+    or sql_b != 3
+):
+    print(
+        "Expected 20 students, 40 enrollments, and 3 SQL queries per query; "
+        f"got {n_students}, {n_enrollments}, {sql_a}, and {sql_b}."
+    )
     raise SystemExit(1)

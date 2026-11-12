@@ -57,6 +57,7 @@ CASES: list[tuple[str, str, dict, int, str | None]] = [
 ]
 
 failed = 0
+problem_json_responses = 0
 for title, path, body, expected_status, expected_type in CASES:
     response = client.post(path, json=body)
     status_ok = response.status_code == expected_status
@@ -64,7 +65,13 @@ for title, path, body, expected_status, expected_type in CASES:
     if expected_type is not None:
         body_json = response.json()
         type_ok = body_json.get("type") == expected_type
-    ok = status_ok and type_ok
+    content_type_ok = True
+    if expected_type is not None:
+        content_type_ok = response.headers.get("content-type", "").startswith(
+            "application/problem+json"
+        )
+        problem_json_responses += content_type_ok
+    ok = status_ok and type_ok and content_type_ok
     failed += not ok
     mark = "ok  " if ok else "FAIL"
     try:
@@ -74,4 +81,5 @@ for title, path, body, expected_status, expected_type in CASES:
     print(f"{mark} {title:<22} {response.status_code}  {typ}")
 
 print(f"\n{len(CASES) - failed} of {len(CASES)} as expected")
+print(f"{problem_json_responses} of 4 business errors use application/problem+json")
 raise SystemExit(bool(failed))

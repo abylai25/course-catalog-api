@@ -24,13 +24,31 @@ python -m pip install -r requirements.txt
 Copy-Item .env.example .env
 ```
 
+Create a local database role and database from a PostgreSQL administrator
+account (choose a local password and put the matching URL in `.env`):
+
+```sql
+CREATE ROLE catalog_app LOGIN PASSWORD 'change-me';
+CREATE DATABASE course_catalog OWNER catalog_app;
+```
+
 Set `DATABASE_URL` in the local `.env` to the PostgreSQL `course_catalog`
 database. `GRAPHQL_INTROSPECTION` defaults to `true`; set it to `false` for
 deployments where schema discovery should be disabled. Never commit `.env`.
 
 To create a clean training database, connect as a PostgreSQL administrator:
 
-```sql
+```
+
+To run the development API from `course-catalog-api`:
+
+```powershell
+fastapi dev main.py
+```
+
+The interactive REST documentation is at
+[`http://localhost:8000/docs`](http://localhost:8000/docs); the GraphQL endpoint
+is [`http://localhost:8000/graphql`](http://localhost:8000/graphql).sql
 DROP DATABASE IF EXISTS course_catalog WITH (FORCE);
 CREATE DATABASE course_catalog OWNER catalog_app;
 ```
@@ -161,57 +179,134 @@ Variables:
 }
 ```
 
+For a duplicate enrollment, the mutation returns a domain error in its
+payload:
+
+```json
+{
+  "data": {
+    "enroll": {
+      "enrollment": null,
+      "userErrors": [
+        {
+          "code": "ALREADY_ENROLLED",
+          "message": "Student is already enrolled in this course"
+        }
+      ]
+    }
+  }
+}
+```
+
 ## REST vs GraphQL comparison
 
 Measurements are from `measure.py`, `try_n_plus_1.py`, and `TestClient`
 responses on the seeded data plus `more_students.sql` (20 students and 40
-enrollments). “SQL” is the `X-SQL-Queries` count; an HTTP round trip is one
-client request.
+enrollments). “SQL” is the `X-SQL-Queries` count; one HTTP round is one client
+request/response exchange. The `measure.py` REST line reports the five SQL
+requests across two HTTP rounds; the GraphQL line reports its one HTTP request
+and three SQL statements.
 
-| Scenario | REST requests / SQL | GraphQL requests / SQL | Result |
+| Scenario | REST HTTP requests / SQL | GraphQL HTTP requests / SQL | Result |
 |---|---:|---:|---|
-| Student 2 and their course details | 2 / 5 | 1 / 3 | GraphQL needs one HTTP round trip and two fewer SQL statements. |
-| 20 students → enrollments → courses | Not exposed as one equivalent REST list | 1 / 3 | DataLoader keeps SQL work constant as student count grows. |
-| 40 enrollments → course and student | 1 / 7 | 1 / 3 | GraphQL batches the related course and student rows. |
+| Student 2 and their course details | 2 / 5 | 1 / 3 | GraphQL uses one HTTP request and two fewer SQL statements. |
+| All 6 seeded enrollments with courses and students | 1 / 6 | 1 / 3 | GraphQL batches related course and student rows. |
+| All 40 fixture enrollments with courses and students | 1 / 40 | 1 / 3 | DataLoader avoids 37 additional REST-style lookups. |
+| List 20 students | 20 / 20 | 1 / 1 | GraphQL returns the collection in one request. |
 | List courses | 1 / 1 | 1 / 1 | Both transports use one request and one SQL statement. |
 | Get student 2 | 1 / 1 | 1 / 1 | Both are equivalent for a single resource. |
 | Invalid list limit | 1 / 0 | 1 / 0 | Both APIs reject invalid input before executing SQL. |
-| Query deeper than five levels | Not applicable | 1 / 0 | GraphQL rejects the operation before resolver SQL. |
-| Twelve aliased likes | 12 individual requests | 1 / 0 | GraphQL rejects more than ten aliases before any mutation executes. |
+| Twelve likes | 12 / 12 | 1 / 0 | GraphQL rejects more than ten aliases before any mutation executes. |
 
 The measurements distinguish database statements from HTTP round trips:
 GraphQL reduces round trips for nested data, while DataLoaders reduce its
 database work from N+1 behavior to a fixed three statements. REST remains
-simple for resource-oriented requests; its per-enrollment course lookups make
-the current comparison endpoint intentionally visible as an N+1 example.
+simple for resource-oriented requests; the measured REST enrollment-details
+endpoint issues one course lookup per enrollment, making its N+1 behavior
+visible.
 
 ## Experiment log
 
-1. **REST errors and shared services.** Ran the error smoke tests through
-   `TestClient`; duplicate email/enrollment and missing related records return
-   their expected Problem Details statuses, while a short name is rejected
-   before SQL.
-2. **Course GraphQL queries.** Queried the course list, a course by ID, an
-   elective filter, and an unknown ID. The unknown course resolves to `null`.
-3. **Nested graph relationships.** Queried students with enrollments and
-   enrollments with their course and student. Request-scoped context provides
-   four loaders for those relationships.
-4. **GraphQL mutations.** Duplicate enrollment returns `ALREADY_ENROLLED` in
-   `userErrors`; a valid `likeCourse` request increments likes atomically.
-5. **N+1 baseline.** Before batching, the recorded 20-student run required 27
-   SQL statements for students → enrollments and 24 for enrollments → course
-   and student.
-6. **DataLoader batching.** Repeated both nested queries with 20 students and
-   40 enrollments. Each returned the correct rows with exactly 3 SQL
-   statements: one root query and one batch query per relationship level.
-7. **GraphQL protections.** Tested excessive depth, 11 aliases, invalid list
-   limits, invalid student IDs, disabled introspection, and a forced internal
-   resolver exception. Twelve aliased likes were rejected with
-   `X-SQL-Queries: 0`; the forced exception was returned as `Unexpected error.`
-8. **REST and GraphQL pages.** Compared the student-2 flows, then implemented
-   `/my-courses-rest` and `/my-courses`. `measure.py` measured REST at 5 SQL
-   statements over 2 HTTP round trips and GraphQL at 3 SQL statements over
-   1 HTTP round trip.
+Each experiment records the observation, its cause, and the resulting fix or
+implementation.
+
+1. **REST error handling.**
+   - **Observation:** Duplicate email and duplicate enrollment returned 409;
+     missing course and student returned 404; all four business errors used
+     `application/problem+json`. A one-character name returned 422.
+   - **Cause:** Database constraints are the final authority for uniqueness
+     and foreign keys, while request validation should reject malformed input
+     before SQL. Stable error types come from the domain error mapper.
+   - **Fix:** Centralized business operations and constraint translation in
+     `services.py`; `problem.py` maps `ServiceError` to RFC Problem Details,
+     and Pydantic validates the minimum name length.
+2. **GraphQL course queries.**
+   - **Observation:** The course list returned six seeded courses, elective
+     filtering returned two, an existing course returned its fields, and an
+     unknown course resolved to `null`.
+   - **Cause:** A GraphQL field resolver maps the requested shape to a
+     SQLAlchemy query; optional arguments should narrow the query without
+     changing the response shape.
+   - **Fix:** Added the `Course` type and query resolvers, preserving a
+     nullable single-course lookup and deterministic list ordering.
+3. **Nested student/enrollment relationships.**
+   - **Observation:** Queries for students with enrollments and enrollments
+     with course and student data worked; before batching, relation lookups
+     grew with the number of parent rows.
+   - **Cause:** Resolving a relationship separately for each parent creates
+     the N+1 query pattern.
+   - **Fix:** Added Strawberry `Student` and `Enrollment` types with nested
+     resolvers and request context for the database session. Step 6 replaced
+     per-parent relationship lookups with request-scoped DataLoaders.
+4. **GraphQL mutations.**
+   - **Observation:** A duplicate enrollment produced `ALREADY_ENROLLED` in
+     `userErrors`, while `likeCourse` incremented the counter and returned the
+     updated course.
+   - **Cause:** Domain errors are expected mutation outcomes, not GraphQL
+     transport failures. A read/modify/write likes counter could lose
+     concurrent updates.
+   - **Fix:** Reused service-layer mutation functions; returned domain errors
+     in payloads and used a single atomic SQL `UPDATE ... RETURNING` for likes.
+5. **N+1 baseline.**
+   - **Observation:** The pre-DataLoader experiment documented 7 SQL statements
+     for each nested query with the three seeded students, growing to 27 for
+     students → enrollments and 24 for enrollments → course/student with 20
+     students.
+   - **Cause:** Each nested resolver queried its relation independently;
+     increasing parent rows increased database round trips.
+   - **Fix:** Kept a repeatable `more_students.sql` fixture and a
+     `TestClient`-based `try_n_plus_1.py` to compare the same query shapes
+     before and after batching without starting a server.
+6. **DataLoader batching.**
+   - **Observation:** With 20 students and 40 enrollments, both nested query
+     shapes returned complete results with exactly 3 SQL statements.
+   - **Cause:** One root query fetches parent rows, then each needed relation
+     can be fetched for all collected keys in a batch.
+   - **Fix:** Implemented `batch_loader` using the mapped column key, grouped
+     result rows by that key, and rebuilt the result list in the exact input
+     key order. Four loaders are created per request for courses, students,
+     and the two enrollment collections.
+7. **GraphQL protections.**
+   - **Observation:** Depth > 5, more than 10 aliases, limits outside 1–100,
+     and malformed student IDs were rejected. Twelve aliased likes returned
+     `12 aliases found. Allowed: 10` with `X-SQL-Queries: 0`. A forced internal
+     exception was reported as `Unexpected error.`; introspection was disabled
+     when configured off.
+   - **Cause:** Unbounded query complexity and alias fan-out can multiply work;
+     internal exception details should not be exposed to clients.
+   - **Fix:** Added depth and alias limiters, explicit argument validators,
+     error masking for internal exceptions, and the conditional
+     `DisableIntrospection` extension.
+8. **REST/GraphQL comparison and frontend pages.**
+   - **Observation:** Fetching student 2 and their course details took 5 SQL
+     statements over two REST exchanges; the equivalent nested GraphQL query
+     took 3 SQL statements in one exchange. TypeScript validation passed for
+     both comparison pages.
+   - **Cause:** REST returns one resource shape per route, while GraphQL can
+     fetch nested relationships together; DataLoaders batch those relationships.
+   - **Fix:** Added the student REST routes and reusable enrollment-details
+     query, `measure.py`, shared no-store API/GraphQL clients, and the
+     `/my-courses-rest` and `/my-courses` Server Component pages.
 
 ## Decisions
 
