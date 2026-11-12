@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 import problem
 from fastapi import Depends, FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
+from graphql_api import graphql_app
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -30,6 +31,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(graphql_app, prefix="/graphql")
 
 SessionDep = Annotated[Session, Depends(get_db)]
 
