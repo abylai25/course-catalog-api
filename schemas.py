@@ -60,7 +60,16 @@ class EnrollmentDetail(EnrollmentOut):
     """Extends EnrollmentOut with human-readable names from the joined rows."""
 
     course_title: str
+    course_credits: int
+    course_level: str
     student_name: str
+
+
+class StudentCourseOut(CamelModel):
+    course_id: str
+    title: str
+    credits: int
+    level: str
 
 
 class CourseStats(CamelModel):

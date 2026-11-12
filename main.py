@@ -19,6 +19,7 @@ from schemas import (
     EnrollmentIn,
     EnrollmentOut,
     StudentIn,
+    StudentCourseOut,
     StudentOut,
 )
 
@@ -117,6 +118,30 @@ def create_student(data: StudentIn, db: SessionDep):
     return services.create_student(db, name=data.name, email=str(data.email))
 
 
+@app.get("/students/{student_id}", response_model=StudentOut)
+def get_student(student_id: int, db: SessionDep):
+    student = db.get(Student, student_id)
+    if student is None:
+        raise services.ServiceError("STUDENT_NOT_FOUND", "Student not found")
+    return student
+
+
+@app.get(
+    "/students/{student_id}/enrollments",
+    response_model=list[StudentCourseOut],
+)
+def list_student_enrollments(student_id: int, db: SessionDep):
+    return [
+        StudentCourseOut(
+            course_id=row["course_id"],
+            title=row["course_title"],
+            credits=row["course_credits"],
+            level=row["course_level"],
+        )
+        for row in enrollment_details(db, student_id=student_id)
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Enrollments
 # ---------------------------------------------------------------------------
@@ -128,27 +153,43 @@ def create_enrollment(data: EnrollmentIn, db: SessionDep):
     return services.enroll(db, course_id=data.course_id, student_id=data.student_id)
 
 
-def _enrollment_details_stmt():
-    """Reusable SELECT statement that joins courses and students onto enrollments."""
-    return (
-        select(
-            Enrollment.id,
-            Enrollment.course_id,
-            Course.title.label("course_title"),
-            Enrollment.student_id,
-            Student.name.label("student_name"),
-            Enrollment.enrolled_at,
-        )
-        .join(Enrollment.course)
+def enrollment_details(
+    db: Session,
+    student_id: int | None = None,
+) -> list[dict[str, object]]:
+    """Build enrollment records with course details for the REST endpoints."""
+    stmt = (
+        select(Enrollment, Student.name)
         .join(Enrollment.student)
         .order_by(Enrollment.id)
     )
+    if student_id is not None:
+        stmt = stmt.where(Enrollment.student_id == student_id)
+
+    details: list[dict[str, object]] = []
+    for enrollment, student_name in db.execute(stmt).all():
+        course = db.get(Course, enrollment.course_id)
+        if course is None:
+            raise services.ServiceError("COURSE_NOT_FOUND", "Course not found")
+        details.append(
+            {
+                "id": enrollment.id,
+                "course_id": enrollment.course_id,
+                "course_title": course.title,
+                "course_credits": course.credits,
+                "course_level": course.level,
+                "student_id": enrollment.student_id,
+                "student_name": student_name,
+                "enrolled_at": enrollment.enrolled_at,
+            }
+        )
+    return details
 
 
 @app.get("/enrollments", response_model=list[EnrollmentDetail])
 def list_enrollments(db: SessionDep):
-    """List all enrollments joined with course and student names."""
-    return db.execute(_enrollment_details_stmt()).mappings().all()
+    """List all enrollments with their course and student details."""
+    return enrollment_details(db)
 
 
 # ---------------------------------------------------------------------------
