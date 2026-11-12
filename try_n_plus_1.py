@@ -1,9 +1,9 @@
-"""try_n_plus_1.py — measure SQL queries issued for two nested GraphQL queries.
+"""try_n_plus_1.py — measure SQL queries for two nested GraphQL queries.
 
 Shows the N+1 problem before DataLoaders (Step 5) and verifies it is fixed
 after DataLoaders (Step 6).
 
-Requires the API running on localhost:8000.
+Uses FastAPI's TestClient; no API server is required.
 
 Before DataLoaders (seed only, 3 students):
   Query A (students→enrollments):  7 SQL queries
@@ -18,15 +18,16 @@ After DataLoaders (20 students):
   Query B: 3 SQL queries
 """
 
-import httpx
+from fastapi.testclient import TestClient
 
-BASE = "http://localhost:8000/graphql"
+from main import app
+
+client = TestClient(app)
 
 
 def gql(query: str) -> tuple[dict, int]:
-    """Return (body, sql_count) for a GraphQL POST."""
-    with httpx.Client(timeout=15) as client:
-        r = client.post(BASE, json={"query": query})
+    """Return (body, SQL count) for an in-process GraphQL POST."""
+    r = client.post("/graphql", json={"query": query})
     r.raise_for_status()
     sql = int(r.headers.get("x-sql-queries", "-1"))
     return r.json(), sql
@@ -53,7 +54,7 @@ QUERY_A = """
 # ---------------------------------------------------------------------------
 QUERY_B = """
 {
-  enrollments(limit: 200) {
+  enrollments(limit: 100) {
     id
     enrolledAt
     course { id title }
@@ -71,6 +72,6 @@ n_enrollments = len(data_b["data"]["enrollments"])
 print(f"Query A  students={n_students:<3}  SQL queries: {sql_a}")
 print(f"Query B  enrollments={n_enrollments:<3}  SQL queries: {sql_b}")
 
-if data_a.get("errors") or data_b.get("errors"):
-    print("GraphQL errors detected!")
+if data_a.get("errors") or data_b.get("errors") or sql_a != 3 or sql_b != 3:
+    print("GraphQL errors detected or DataLoader query count was not 3.")
     raise SystemExit(1)

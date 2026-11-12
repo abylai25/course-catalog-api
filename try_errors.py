@@ -1,6 +1,6 @@
-"""try_errors.py — smoke-test REST error responses (Problem Details / RFC 9457).
+"""try_errors.py — in-process REST error checks (Problem Details / RFC 9457).
 
-Requires the API running on localhost:8000 with seed.sql loaded.
+Uses FastAPI's TestClient; no API server is required.
 
 Run:  python try_errors.py
 Expected output:
@@ -12,9 +12,11 @@ Expected output:
     5 of 5 as expected
 """
 
-import httpx
+from fastapi.testclient import TestClient
 
-BASE = "http://localhost:8000"
+from main import app
+
+client = TestClient(app)
 
 CASES: list[tuple[str, str, dict, int, str | None]] = [
     (
@@ -55,22 +57,21 @@ CASES: list[tuple[str, str, dict, int, str | None]] = [
 ]
 
 failed = 0
-with httpx.Client(base_url=BASE, timeout=5) as client:
-    for title, path, body, expected_status, expected_type in CASES:
-        response = client.post(path, json=body)
-        status_ok = response.status_code == expected_status
-        type_ok = True
-        if expected_type is not None:
-            body_json = response.json()
-            type_ok = body_json.get("type") == expected_type
-        ok = status_ok and type_ok
-        failed += not ok
-        mark = "ok  " if ok else "FAIL"
-        try:
-            typ = response.json().get("type", response.text[:50])
-        except Exception:
-            typ = response.text[:50]
-        print(f"{mark} {title:<22} {response.status_code}  {typ}")
+for title, path, body, expected_status, expected_type in CASES:
+    response = client.post(path, json=body)
+    status_ok = response.status_code == expected_status
+    type_ok = True
+    if expected_type is not None:
+        body_json = response.json()
+        type_ok = body_json.get("type") == expected_type
+    ok = status_ok and type_ok
+    failed += not ok
+    mark = "ok  " if ok else "FAIL"
+    try:
+        typ = response.json().get("type", response.text[:50])
+    except Exception:
+        typ = response.text[:50]
+    print(f"{mark} {title:<22} {response.status_code}  {typ}")
 
 print(f"\n{len(CASES) - failed} of {len(CASES)} as expected")
 raise SystemExit(bool(failed))
