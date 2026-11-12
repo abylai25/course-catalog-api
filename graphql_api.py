@@ -11,14 +11,20 @@ from typing import Annotated
 
 import strawberry
 from fastapi import Depends
+from graphql import GraphQLError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import InstrumentedAttribute
 from strawberry.dataloader import DataLoader
+from strawberry.extensions.disable_introspection import DisableIntrospection
+from strawberry.extensions.mask_errors import MaskErrors
+from strawberry.extensions.max_aliases import MaxAliasesLimiter
+from strawberry.extensions.query_depth_limiter import QueryDepthLimiter
 from strawberry.fastapi import GraphQLRouter
 from strawberry.types import Info
 
 import services
+from config import settings
 from db import get_db
 from models import Course, Enrollment, Student
 
@@ -56,6 +62,25 @@ def batch_loader(
             return [grouped[k][0] if grouped[k] else None for k in keys]
 
     return DataLoader(load_fn=load_fn)
+
+
+def check_limit(limit: int) -> int:
+    if not 1 <= limit <= 100:
+        raise GraphQLError("limit must be between 1 and 100")
+    return limit
+
+
+def parse_id(value: str | strawberry.ID) -> int:
+    try:
+        return int(value)
+    except ValueError as exc:
+        raise GraphQLError(f"Invalid ID: {value!r}") from exc
+
+
+def should_mask(error: GraphQLError) -> bool:
+    return error.original_error is not None and not isinstance(
+        error.original_error, GraphQLError
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -195,6 +220,7 @@ class Query:
         is_elective: bool | None = None,
         limit: int = 20,
     ) -> list[CourseType]:
+        check_limit(limit)
         db: Session = info.context.db
         stmt = select(Course)
         if is_elective is not None:
@@ -209,17 +235,19 @@ class Query:
 
     @strawberry.field
     def students(self, info: Info, limit: int = 20) -> list[StudentType]:
+        check_limit(limit)
         db: Session = info.context.db
         rows = db.scalars(select(Student).order_by(Student.id).limit(limit)).all()
         return [_to_student_type(r) for r in rows]
 
     @strawberry.field
     def student(self, info: Info, id: strawberry.ID) -> StudentType | None:
-        row = info.context.db.get(Student, int(id))
+        row = info.context.db.get(Student, parse_id(id))
         return _to_student_type(row) if row else None
 
     @strawberry.field
     def enrollments(self, info: Info, limit: int = 20) -> list[EnrollmentType]:
+        check_limit(limit)
         db: Session = info.context.db
         rows = db.scalars(
             select(Enrollment).order_by(Enrollment.id).limit(limit)
@@ -242,7 +270,7 @@ class Mutation:
             row = services.enroll(
                 db,
                 course_id=str(input.course_id),
-                student_id=int(input.student_id),
+                student_id=parse_id(input.student_id),
             )
             return EnrollPayload(enrollment=_to_enrollment_type(row))
         except services.ServiceError as exc:
@@ -297,5 +325,13 @@ def _to_enrollment_type(row: Enrollment) -> EnrollmentType:
 # Schema + router
 # ---------------------------------------------------------------------------
 
-schema = strawberry.Schema(query=Query, mutation=Mutation)
+extensions = [
+    QueryDepthLimiter(max_depth=5),
+    MaxAliasesLimiter(max_alias_count=10),
+    MaskErrors(should_mask_error=should_mask),
+]
+if not settings.graphql_introspection:
+    extensions.append(DisableIntrospection())
+
+schema = strawberry.Schema(query=Query, mutation=Mutation, extensions=extensions)
 graphql_app = GraphQLRouter(schema, context_getter=get_context)
