@@ -1,9 +1,7 @@
-"""graphql_api.py — Strawberry GraphQL schema mounted alongside the REST API.
+"""graphql_api.py — Strawberry GraphQL schema alongside the REST API.
 
-Step 2: CourseType + Query.courses / Query.course.
-Step 3: StudentType, EnrollmentType, nested resolvers (synchronous).
-Step 4: Mutations enroll / likeCourse with userErrors.
-Step 6: DataLoader-backed async resolvers (N+1 fix).
+Steps 2-4: Course, Student, Enrollment types; queries; mutations.
+Step 6:    DataLoader-backed async resolvers eliminating N+1.
 """
 
 from __future__ import annotations
@@ -15,6 +13,8 @@ import strawberry
 from fastapi import Depends
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import InstrumentedAttribute
+from strawberry.dataloader import DataLoader
 from strawberry.fastapi import GraphQLRouter
 from strawberry.types import Info
 
@@ -23,16 +23,62 @@ from db import get_db
 from models import Course, Enrollment, Student
 
 # ---------------------------------------------------------------------------
+# DataLoader factory
+# ---------------------------------------------------------------------------
+
+
+def batch_loader(
+    db: Session,
+    column: InstrumentedAttribute,
+    many: bool = False,
+) -> DataLoader:
+    """Return a DataLoader that batch-fetches rows for the mapped column.
+
+    ``many=False`` — one row per key (Course, Student).
+    ``many=True``  — list of rows per key (enrollments of a course/student).
+
+    The mapper and Python attribute name are derived from the column, and
+    results are returned in the same order as *keys*.
+    """
+    async def load_fn(keys: list) -> list:
+        model = column.class_
+        rows = db.scalars(select(model).where(column.in_(keys))).all()
+
+        attr = column.key
+        grouped: dict = {k: [] for k in keys}
+        for row in rows:
+            grouped[getattr(row, attr)].append(row)
+
+        if many:
+            return [grouped[k] for k in keys]
+        else:
+            # Return the first (and only) row or None for missing keys.
+            return [grouped[k][0] if grouped[k] else None for k in keys]
+
+    return DataLoader(load_fn=load_fn)
+
+
+# ---------------------------------------------------------------------------
 # Context
 # ---------------------------------------------------------------------------
 
 
 class Context(strawberry.fastapi.BaseContext):
-    """Per-request context injected into every resolver via info.context."""
+    """Per-request GraphQL context with one DB session and four DataLoaders."""
 
     def __init__(self, db: Session) -> None:
         super().__init__()
         self.db = db
+        # one-row loaders (PK lookup)
+        self.course_loader: DataLoader = batch_loader(db, Course.id)
+        self.student_loader: DataLoader = batch_loader(db, Student.id)
+        # many-row loaders (FK list)
+        self.enrollments_of_course: DataLoader = batch_loader(
+            db, Enrollment.course_id, many=True
+        )
+        self.enrollments_of_student: DataLoader = batch_loader(
+            db, Enrollment.student_id, many=True
+        )
 
 
 async def get_context(
@@ -57,11 +103,10 @@ class CourseType:
     level: str
 
     @strawberry.field
-    def enrollments(self, info: Info) -> list[EnrollmentType]:
-        db: Session = info.context.db
-        rows = db.scalars(
-            select(Enrollment).where(Enrollment.course_id == str(self.id))
-        ).all()
+    async def enrollments(self, info: Info) -> list[EnrollmentType]:
+        rows: list[Enrollment] = await info.context.enrollments_of_course.load(
+            str(self.id)
+        )
         return [_to_enrollment_type(r) for r in rows]
 
 
@@ -72,11 +117,10 @@ class StudentType:
     email: str
 
     @strawberry.field
-    def enrollments(self, info: Info) -> list[EnrollmentType]:
-        db: Session = info.context.db
-        rows = db.scalars(
-            select(Enrollment).where(Enrollment.student_id == int(self.id))
-        ).all()
+    async def enrollments(self, info: Info) -> list[EnrollmentType]:
+        rows: list[Enrollment] = await info.context.enrollments_of_student.load(
+            int(self.id)
+        )
         return [_to_enrollment_type(r) for r in rows]
 
 
@@ -84,34 +128,32 @@ class StudentType:
 class EnrollmentType:
     id: strawberry.ID
     enrolled_at: datetime
-    # Private fields hold FK values; not exposed in the schema.
+    # Private FK values — not exposed in the schema.
     course_id: strawberry.Private[str]
     student_id: strawberry.Private[int]
 
     @strawberry.field
-    def course(self, info: Info) -> CourseType:
-        db: Session = info.context.db
-        row = db.get(Course, self.course_id)
-        return _to_course_type(row)  # type: ignore[arg-type]
+    async def course(self, info: Info) -> CourseType:
+        row: Course = await info.context.course_loader.load(self.course_id)
+        return _to_course_type(row)
 
     @strawberry.field
-    def student(self, info: Info) -> StudentType:
-        db: Session = info.context.db
-        row = db.get(Student, self.student_id)
-        return _to_student_type(row)  # type: ignore[arg-type]
+    async def student(self, info: Info) -> StudentType:
+        row: Student = await info.context.student_loader.load(self.student_id)
+        return _to_student_type(row)
 
 
 # ---------------------------------------------------------------------------
-# Mutation support types (defined after GQL types they reference)
+# Mutation support types
 # ---------------------------------------------------------------------------
 
 
 @strawberry.type
 class UserError:
-    """Domain-level error in a mutation payload.
+    """Domain-level error returned inside a mutation payload.
 
-    Keeps HTTP status 200 for all GraphQL responses and lets clients
-    introspect possible errors per mutation via the schema.
+    Using userErrors keeps every GraphQL HTTP response at 200 and lets clients
+    introspect possible errors per mutation from the schema.
     """
     code: str
     message: str
@@ -158,13 +200,11 @@ class Query:
         if is_elective is not None:
             stmt = stmt.where(Course.is_elective == is_elective)
         stmt = stmt.order_by(Course.likes.desc(), Course.id).limit(limit)
-        rows = db.scalars(stmt).all()
-        return [_to_course_type(r) for r in rows]
+        return [_to_course_type(r) for r in db.scalars(stmt).all()]
 
     @strawberry.field
     def course(self, info: Info, id: strawberry.ID) -> CourseType | None:
-        db: Session = info.context.db
-        row = db.get(Course, str(id))
+        row = info.context.db.get(Course, str(id))
         return _to_course_type(row) if row else None
 
     @strawberry.field
@@ -175,8 +215,7 @@ class Query:
 
     @strawberry.field
     def student(self, info: Info, id: strawberry.ID) -> StudentType | None:
-        db: Session = info.context.db
-        row = db.get(Student, int(id))
+        row = info.context.db.get(Student, int(id))
         return _to_student_type(row) if row else None
 
     @strawberry.field
@@ -197,12 +236,7 @@ class Query:
 class Mutation:
     @strawberry.mutation
     def enroll(self, info: Info, input: EnrollInput) -> EnrollPayload:
-        """Enroll a student in a course.
-
-        On success returns the new enrollment.  On domain errors (duplicate,
-        unknown FK) returns userErrors and enrollment=None so the HTTP status
-        stays 200 and the client can branch on code.
-        """
+        """Enroll a student in a course; returns userErrors on domain failures."""
         db: Session = info.context.db
         try:
             row = services.enroll(
@@ -216,11 +250,7 @@ class Mutation:
 
     @strawberry.mutation
     def like_course(self, info: Info, course_id: strawberry.ID) -> LikePayload:
-        """Increment a course's like counter atomically.
-
-        Returns the updated course on success, or userErrors when the course
-        does not exist.
-        """
+        """Increment a course's like counter atomically."""
         db: Session = info.context.db
         try:
             row = services.like_course(db, course_id=str(course_id))
