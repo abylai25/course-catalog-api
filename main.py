@@ -2,6 +2,7 @@ import time
 from typing import Annotated, Literal
 
 import problem
+import counter
 from fastapi import Depends, FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 from graphql_api import graphql_app
@@ -24,6 +25,7 @@ from schemas import (
 app = FastAPI(title="Course Catalog API")
 
 problem.install(app)
+counter.install(app)
 
 app.add_middleware(
     CORSMiddleware,
