@@ -84,7 +84,7 @@ class StudentType:
 class EnrollmentType:
     id: strawberry.ID
     enrolled_at: datetime
-    # Private fields hold FK values for resolving related objects.
+    # Private fields hold FK values; not exposed in the schema.
     course_id: strawberry.Private[str]
     student_id: strawberry.Private[int]
 
@@ -99,6 +99,44 @@ class EnrollmentType:
         db: Session = info.context.db
         row = db.get(Student, self.student_id)
         return _to_student_type(row)  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+# Mutation support types (defined after GQL types they reference)
+# ---------------------------------------------------------------------------
+
+
+@strawberry.type
+class UserError:
+    """Domain-level error in a mutation payload.
+
+    Keeps HTTP status 200 for all GraphQL responses and lets clients
+    introspect possible errors per mutation via the schema.
+    """
+    code: str
+    message: str
+
+
+@strawberry.input
+class EnrollInput:
+    course_id: strawberry.ID
+    student_id: strawberry.ID
+
+
+@strawberry.type
+class EnrollPayload:
+    enrollment: EnrollmentType | None = None
+    user_errors: list[UserError] = strawberry.field(default_factory=list)
+
+
+@strawberry.type
+class LikePayload:
+    course: CourseType | None = None
+    user_errors: list[UserError] = strawberry.field(default_factory=list)
+
+
+def _as_user_errors(err: services.ServiceError) -> list[UserError]:
+    return [UserError(code=err.code, message=err.message)]
 
 
 # ---------------------------------------------------------------------------
@@ -151,6 +189,47 @@ class Query:
 
 
 # ---------------------------------------------------------------------------
+# Mutations
+# ---------------------------------------------------------------------------
+
+
+@strawberry.type
+class Mutation:
+    @strawberry.mutation
+    def enroll(self, info: Info, input: EnrollInput) -> EnrollPayload:
+        """Enroll a student in a course.
+
+        On success returns the new enrollment.  On domain errors (duplicate,
+        unknown FK) returns userErrors and enrollment=None so the HTTP status
+        stays 200 and the client can branch on code.
+        """
+        db: Session = info.context.db
+        try:
+            row = services.enroll(
+                db,
+                course_id=str(input.course_id),
+                student_id=int(input.student_id),
+            )
+            return EnrollPayload(enrollment=_to_enrollment_type(row))
+        except services.ServiceError as exc:
+            return EnrollPayload(user_errors=_as_user_errors(exc))
+
+    @strawberry.mutation
+    def like_course(self, info: Info, course_id: strawberry.ID) -> LikePayload:
+        """Increment a course's like counter atomically.
+
+        Returns the updated course on success, or userErrors when the course
+        does not exist.
+        """
+        db: Session = info.context.db
+        try:
+            row = services.like_course(db, course_id=str(course_id))
+            return LikePayload(course=_to_course_type(row))
+        except services.ServiceError as exc:
+            return LikePayload(user_errors=_as_user_errors(exc))
+
+
+# ---------------------------------------------------------------------------
 # Converter helpers
 # ---------------------------------------------------------------------------
 
@@ -188,5 +267,5 @@ def _to_enrollment_type(row: Enrollment) -> EnrollmentType:
 # Schema + router
 # ---------------------------------------------------------------------------
 
-schema = strawberry.Schema(query=Query)
+schema = strawberry.Schema(query=Query, mutation=Mutation)
 graphql_app = GraphQLRouter(schema, context_getter=get_context)
