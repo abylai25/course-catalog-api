@@ -3,8 +3,9 @@ from typing import Annotated, Literal
 
 import problem
 import counter
-from fastapi import Depends, FastAPI, Query
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+import auth
 from graphql_api import graphql_app
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -21,6 +22,7 @@ from schemas import (
     StudentIn,
     StudentCourseOut,
     StudentOut,
+    UserOut,
 )
 
 app = FastAPI(title="Course Catalog API")
@@ -36,6 +38,7 @@ app.add_middleware(
 )
 
 app.include_router(graphql_app, prefix="/graphql")
+app.include_router(auth.router)
 
 SessionDep = Annotated[Session, Depends(get_db)]
 
@@ -51,19 +54,14 @@ def pagination(
 PaginationDep = Annotated[tuple[int, int], Depends(pagination)]
 
 
-# ---------------------------------------------------------------------------
-# Health check
-# ---------------------------------------------------------------------------
-
-
 @app.get("/")
 def read_root():
     return {"message": "Course Catalog API is running"}
 
 
-# ---------------------------------------------------------------------------
-# Courses
-# ---------------------------------------------------------------------------
+@app.get("/me", response_model=UserOut)
+def read_me(user: auth.CurrentUser):
+    return user
 
 
 @app.get("/courses", response_model=list[CourseOut])
@@ -107,11 +105,6 @@ def like_course(course_id: str, db: SessionDep):
     return services.like_course(db, course_id=course_id)
 
 
-# ---------------------------------------------------------------------------
-# Students
-# ---------------------------------------------------------------------------
-
-
 @app.post("/students", response_model=StudentOut, status_code=201)
 def create_student(data: StudentIn, db: SessionDep):
     """Create a new student.  Returns 409 if the email is already registered."""
@@ -142,14 +135,11 @@ def list_student_enrollments(student_id: int, db: SessionDep):
     ]
 
 
-# ---------------------------------------------------------------------------
-# Enrollments
-# ---------------------------------------------------------------------------
-
-
 @app.post("/enrollments", response_model=EnrollmentOut, status_code=201)
-def create_enrollment(data: EnrollmentIn, db: SessionDep):
+def create_enrollment(data: EnrollmentIn, db: SessionDep, user: auth.CurrentUser):
     """Enroll a student in a course."""
+    if not auth.can_access_student(user, data.student_id):
+        raise HTTPException(status_code=403, detail="You can enroll only yourself")
     return services.enroll(db, course_id=data.course_id, student_id=data.student_id)
 
 
@@ -187,14 +177,9 @@ def enrollment_details(
 
 
 @app.get("/enrollments", response_model=list[EnrollmentDetail])
-def list_enrollments(db: SessionDep):
+def list_enrollments(db: SessionDep, _: auth.AdminUser):
     """List all enrollments with their course and student details."""
     return enrollment_details(db)
-
-
-# ---------------------------------------------------------------------------
-# Statistics
-# ---------------------------------------------------------------------------
 
 
 @app.get("/stats/courses", response_model=list[CourseStats])
