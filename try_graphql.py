@@ -11,15 +11,23 @@ After Step 4: 8 of 8 as expected
 from fastapi.testclient import TestClient
 
 from main import app
+from db import SessionLocal
+from models import User
+from security import create_access_token
+from sqlalchemy import select
 
 client = TestClient(app)
+with SessionLocal() as db:
+    admin = db.scalar(select(User).where(User.email == "admin@example.com"))
+assert admin is not None
+headers = {"Authorization": f"Bearer {create_access_token(admin.id)}"}
 
 
 def gql(query: str, variables: dict | None = None) -> dict:
     payload: dict = {"query": query}
     if variables:
         payload["variables"] = variables
-    r = client.post("/graphql", json=payload)
+    r = client.post("/graphql", json=payload, headers=headers)
     r.raise_for_status()
     return r.json()
 
