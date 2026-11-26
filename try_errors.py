@@ -15,8 +15,17 @@ Expected output:
 from fastapi.testclient import TestClient
 
 from main import app
+from auth import authenticate
+from db import SessionLocal
+from security import create_access_token
+from models import User
+from sqlalchemy import select
 
 client = TestClient(app)
+with SessionLocal() as db:
+    admin = db.scalar(select(User).where(User.email == "admin@example.com"))
+assert admin is not None
+headers = {"Authorization": f"Bearer {create_access_token(admin.id)}"}
 
 CASES: list[tuple[str, str, dict, int, str | None]] = [
     (
@@ -59,7 +68,7 @@ CASES: list[tuple[str, str, dict, int, str | None]] = [
 failed = 0
 problem_json_responses = 0
 for title, path, body, expected_status, expected_type in CASES:
-    response = client.post(path, json=body)
+    response = client.post(path, json=body, headers=headers)
     status_ok = response.status_code == expected_status
     type_ok = True
     if expected_type is not None:
