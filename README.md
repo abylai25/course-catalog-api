@@ -1,324 +1,152 @@
-# Course Catalog API — Lab 8
-
-**Stack:** Python 3.11+ · FastAPI · SQLAlchemy 2 · PostgreSQL · Alembic · Strawberry GraphQL
-
-The project exposes the same course catalog through REST and GraphQL. REST
-routes are useful for simple resources; GraphQL lets a client request nested
-student, enrollment, and course data in one HTTP round trip.
+# Course Catalog API - Lab 9
 
 ## How to run
 
-### Requirements and configuration
+Requirements: Python 3.11+, PostgreSQL 16+, Node.js 20+, and the API and frontend repositories.
 
-- Python 3.11 or newer
-- PostgreSQL 16 or newer
-- Node.js and npm for the Next.js frontend
-
-From PowerShell:
+From `course-catalog-api`:
 
 ```powershell
-cd course-catalog-api
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
+.venv\Scripts\python.exe -m pip install -r requirements.txt
 Copy-Item .env.example .env
 ```
 
-Create a local database role and database from a PostgreSQL administrator
-account (choose a local password and put the matching URL in `.env`):
+Set `DATABASE_URL` in `.env`, then generate a secret:
+
+```powershell
+.venv\Scripts\python.exe -c "import secrets; print(secrets.token_hex(32))"
+```
+
+Copy the 64-character hexadecimal result into `SECRET_KEY=<value>` in `.env`. `.env.example` contains only `SECRET_KEY=` and must never contain a real secret.
+
+Create the database and role, then run migrations and seed data:
 
 ```sql
 CREATE ROLE catalog_app LOGIN PASSWORD 'change-me';
 CREATE DATABASE course_catalog OWNER catalog_app;
 ```
 
-Set `DATABASE_URL` in the local `.env` to the PostgreSQL `course_catalog`
-database. `GRAPHQL_INTROSPECTION` defaults to `true`; set it to `false` for
-deployments where schema discovery should be disabled. Never commit `.env`.
-
-To create a clean training database, connect as a PostgreSQL administrator:
-
-```
-
-To run the development API from `course-catalog-api`:
-
 ```powershell
-fastapi dev main.py
-```
-
-The interactive REST documentation is at
-[`http://localhost:8000/docs`](http://localhost:8000/docs); the GraphQL endpoint
-is [`http://localhost:8000/graphql`](http://localhost:8000/graphql).sql
-DROP DATABASE IF EXISTS course_catalog WITH (FORCE);
-CREATE DATABASE course_catalog OWNER catalog_app;
-```
-
-Then apply the migrations, load the seed rows, and compare the schema:
-
-```powershell
-alembic upgrade head
+.venv\Scripts\python.exe -m alembic upgrade head
 psql -h localhost -U catalog_app -d course_catalog -v ON_ERROR_STOP=1 -f seed.sql
-alembic check
+.venv\Scripts\python.exe seed_users.py
+.venv\Scripts\python.exe check_users.py
+.venv\Scripts\python.exe -m alembic check
 ```
 
-The API tests use FastAPI's in-process `TestClient`; no server is needed:
+For the 20-student N+1 experiment, run `more_students.sql` once after `seed.sql`.
+
+Demo users:
+
+| Email | Password | Role | Student ID |
+|---|---|---|---|
+| `admin@example.com` | `admin123` | admin | none |
+| `aigerim@example.com` | `student123` | student | 1 |
+| `daniyar@example.com` | `student123` | student | 2 |
+| `asel@example.com` | `student123` | student | 3 |
+
+REST documentation: http://localhost:8000/docs  
+GraphQL endpoint: http://localhost:8000/graphql
+
+Run API checks in-process:
 
 ```powershell
-& ".\.venv\Scripts\python.exe" try_errors.py
-& ".\.venv\Scripts\python.exe" try_graphql.py
-& ".\.venv\Scripts\python.exe" try_n_plus_1.py
-& ".\.venv\Scripts\python.exe" try_protection.py
-& ".\.venv\Scripts\python.exe" flood_likes.py
-& ".\.venv\Scripts\python.exe" measure.py
+.venv\Scripts\python.exe try_auth.py
+.venv\Scripts\python.exe try_access.py
+.venv\Scripts\python.exe try_errors.py
+.venv\Scripts\python.exe try_graphql.py
+.venv\Scripts\python.exe try_graphql_access.py
+.venv\Scripts\python.exe try_n_plus_1.py
+.venv\Scripts\python.exe try_timing.py
+.venv\Scripts\python.exe try_tokens.py
+.venv\Scripts\python.exe scan_routes.py
+.venv\Scripts\python.exe scan_graphql.py
 ```
 
-For the 20-student batching experiment, run `more_students.sql` once after
-`seed.sql`. To restore the six-course, three-student baseline, run `seed.sql`
-again.
+## Access matrix
 
-The frontend reads the backend URL from `course-catalog/.env.local`:
+The 14 checks in `try_access.py` passed in the clean implementation:
 
-```text
-API_URL=http://localhost:8000
-```
+| Check | Anonymous | Student | Admin | Result |
+|---|---:|---:|---:|---|
+| GET `/me` | 401 | 200 | 200 | student/admin authenticated |
+| Bad `/me` token | 401 | - | - | rejected |
+| GET `/enrollments` | 401 | 403 | 200 | admin only |
+| POST `/enrollments` for self | 401 | 201 | 201 | owner/admin allowed |
+| POST `/enrollments` for another student | 401 | 403 | 201 | owner/admin rule |
+| POST `/enrollments` missing auth | 401 | - | - | rejected |
+| Wrong password | 401 | - | - | rejected |
+| Admin login | - | - | 200 | accepted |
+| Student login | - | 200 | - | accepted |
+| Student can read own GraphQL email | - | allowed | allowed | owner/admin |
+| Student cannot read another GraphQL email | - | null | allowed | field permission |
+| GraphQL `me` | denied | allowed | allowed | authentication |
+| GraphQL `students` | denied | denied | allowed | admin only |
+| GraphQL mutation/login | as defined by route | enforced | enforced | JWT context |
 
-Do not commit `.env.local`. Install the frontend dependencies with `npm ci`;
-type-check with `npx tsc --noEmit`. The comparison pages are `/my-courses-rest`
-and `/my-courses`.
+## Open spots
 
-## What changed in the API
+These are deliberately left open in the base lab:
 
-### REST routes
+| Surface | Field or route | Verdict | How to close |
+|---|---|---|---|
+| REST | `GET /` | OPEN | No JWT requirement intended for health/readiness |
+| REST | `GET /courses` | OPEN | Add `CurrentUser` or a public-only policy |
+| REST | `GET /courses/{course_id}` | OPEN | Add `CurrentUser` if catalog becomes private |
+| REST | `POST /courses/{course_id}/like` | OPEN | Require auth and anti-abuse checks/rate limit |
+| REST | `POST /students` | OPEN | Require admin and validate/create policy |
+| REST | `GET /students/{student_id}` | OPEN | Require auth plus owner/admin check |
+| REST | `GET /students/{student_id}/enrollments` | OPEN | Require auth plus `can_access_student` |
+| REST | `POST /enrollments` | CLOSED | `CurrentUser` plus owner/admin check |
+| REST | `GET /enrollments` | CLOSED | `AdminUser` |
+| REST | `GET /stats/courses` | OPEN | Require authenticated/read-statistics policy |
+| REST | `GET /me` | CLOSED | Valid bearer token |
+| GraphQL | `Query.courses` | OPEN | Add `IsAuthenticated` if public access is undesired |
+| GraphQL | `Query.course` | OPEN | Add `IsAuthenticated` |
+| GraphQL | `Query.students` | CLOSED | `IsAdmin` |
+| GraphQL | `Query.student` | OPEN | Add auth or object-level student permission |
+| GraphQL | `Query.enrollments` | OPEN | Add `IsAdmin` or owner filtering |
+| GraphQL | `Query.me` | CLOSED | `IsAuthenticated` |
+| GraphQL | `Mutation.enroll` | OPEN | Require auth and owner/admin enrollment check |
+| GraphQL | `Mutation.likeCourse` | OPEN | Require auth and abuse/rate controls |
+| GraphQL | `Course.enrollments` | OPEN | Add parent/nested authorization |
+| GraphQL | `Student.enrollments` | OPEN | Add self/admin object permission |
+| GraphQL | `Student.email` | CLOSED | `IsSelfOrAdmin` |
 
-| Method and path | Behavior |
-|---|---|
-| `GET /courses` | List and filter courses; supports pagination, level, elective, and sorting filters. |
-| `GET /courses/{course_id}` | Get one course or return a `COURSE_NOT_FOUND` problem. |
-| `POST /courses/{course_id}/like` | Atomically increment likes. |
-| `POST /students` | Create a student. |
-| `GET /students/{student_id}` | Return one student or a `STUDENT_NOT_FOUND` problem. |
-| `GET /students/{student_id}/enrollments` | Return enrolled course IDs, titles, credits, and levels. |
-| `POST /enrollments` | Enroll a student; constraint failures map to Problem Details. |
-| `GET /enrollments` | Return enrollment, course, and student details. |
-| `GET /stats/courses` | Return enrollment counts per course. |
+## Threat table
 
-JSON request and response fields use camelCase. SQLAlchemy statements are
-counted per request and returned in the `X-SQL-Queries` response header.
+| Threat | Evidence or impact | Base mitigation | Residual risk |
+|---|---|---|---|
+| Weak password storage | Plaintext or fast hashes enable credential recovery | Argon2id with `pwdlib` recommended parameters | Password reuse and compromised database still matter |
+| Token forgery | An attacker can alter an unsigned or malformed JWT | HS256 signature verification, issuer check, required claims | Secret compromise allows all token forgery |
+| Privilege escalation | Student could call admin-only REST or GraphQL fields | Admin dependency/permission and server-side role checks | Stale JWT role is refreshed from DB for requests |
+| Broken object-level authorization | User could read/change another student's enrollment | `can_access_student` and `student_id` ownership binding | GraphQL mutations and open nested fields remain audit targets |
+| Timing username enumeration | Valid and invalid users can respond at different speeds | Dummy Argon2 verification for unknown users | Network jitter and caching can still leak timing |
+| Session/cookie theft | Cookies or bearer tokens can be replayed until expiry | HttpOnly/lax/secure cookie and 15-minute JWT expiry | Logout does not revoke a bearer token before expiry |
 
-### GraphQL
+Login brute force is intentionally not rate-limited in this lab. A missing-user login performs a dummy Argon2 verification, but automated guessing remains an open availability and credential-guessing risk.
 
-The Strawberry schema includes `Course`, `Student`, and `Enrollment` types,
-their nested relationships, and the `enroll` and `likeCourse` mutations.
-Request-scoped DataLoaders batch lookups for courses, students, and enrollments
-and preserve the input key order. Mutations return domain failures in
-`userErrors`.
-
-GraphQL requests are limited to depth 5 and 10 aliases. List limits must be
-between 1 and 100. Invalid student IDs produce a GraphQL error, internal
-resolver exceptions are masked as `Unexpected error.`, and introspection can
-be disabled with `GRAPHQL_INTROSPECTION=false`.
-
-## Example queries
-
-### REST
-
-```http
-GET /students/2
-GET /students/2/enrollments
-```
-
-The second response contains entries such as:
-
-```json
-{
-  "courseId": "modern-frontend",
-  "title": "Modern Frontend: React & Next.js",
-  "credits": 5,
-  "level": "intermediate"
-}
-```
-
-### GraphQL: one request for a student's courses
-
-```graphql
-query MyCourses {
-  student(id: "2") {
-    id
-    name
-    enrollments {
-      course {
-        id
-        title
-        credits
-        level
-      }
-    }
-  }
-}
-```
-
-### GraphQL: enroll and handle domain errors
-
-```graphql
-mutation Enroll($input: EnrollInput!) {
-  enroll(input: $input) {
-    enrollment { id }
-    userErrors { code message }
-  }
-}
-```
-
-Variables:
-
-```json
-{
-  "input": {
-    "courseId": "api-design",
-    "studentId": "2"
-  }
-}
-```
-
-For a duplicate enrollment, the mutation returns a domain error in its
-payload:
-
-```json
-{
-  "data": {
-    "enroll": {
-      "enrollment": null,
-      "userErrors": [
-        {
-          "code": "ALREADY_ENROLLED",
-          "message": "Student is already enrolled in this course"
-        }
-      ]
-    }
-  }
-}
-```
-
-## REST vs GraphQL comparison
-
-Measurements are from `measure.py`, `try_n_plus_1.py`, and `TestClient`
-responses on the seeded data plus `more_students.sql` (20 students and 40
-enrollments). “SQL” is the `X-SQL-Queries` count; one HTTP round is one client
-request/response exchange. The `measure.py` REST line reports the five SQL
-requests across two HTTP rounds; the GraphQL line reports its one HTTP request
-and three SQL statements.
-
-| Scenario | REST HTTP requests / SQL | GraphQL HTTP requests / SQL | Result |
-|---|---:|---:|---|
-| Student 2 and their course details | 2 / 5 | 1 / 3 | GraphQL uses one HTTP request and two fewer SQL statements. |
-| All 6 seeded enrollments with courses and students | 1 / 6 | 1 / 3 | GraphQL batches related course and student rows. |
-| All 40 fixture enrollments with courses and students | 1 / 40 | 1 / 3 | DataLoader avoids 37 additional REST-style lookups. |
-| List 20 students | 20 / 20 | 1 / 1 | GraphQL returns the collection in one request. |
-| List courses | 1 / 1 | 1 / 1 | Both transports use one request and one SQL statement. |
-| Get student 2 | 1 / 1 | 1 / 1 | Both are equivalent for a single resource. |
-| Invalid list limit | 1 / 0 | 1 / 0 | Both APIs reject invalid input before executing SQL. |
-| Twelve likes | 12 / 12 | 1 / 0 | GraphQL rejects more than ten aliases before any mutation executes. |
-
-The measurements distinguish database statements from HTTP round trips:
-GraphQL reduces round trips for nested data, while DataLoaders reduce its
-database work from N+1 behavior to a fixed three statements. REST remains
-simple for resource-oriented requests; the measured REST enrollment-details
-endpoint issues one course lookup per enrollment, making its N+1 behavior
-visible.
+Logout deletes the frontend cookie, but the API does not maintain a token revocation store. Any previously issued bearer token therefore still works on `Authorization: Bearer` until its 15-minute `exp` claim; the lab deliberately does not add `token_version` or `/secret`.
 
 ## Experiment log
 
-Each experiment records the observation, its cause, and the resulting fix or
-implementation.
-
-1. **REST error handling.**
-   - **Observation:** Duplicate email and duplicate enrollment returned 409;
-     missing course and student returned 404; all four business errors used
-     `application/problem+json`. A one-character name returned 422.
-   - **Cause:** Database constraints are the final authority for uniqueness
-     and foreign keys, while request validation should reject malformed input
-     before SQL. Stable error types come from the domain error mapper.
-   - **Fix:** Centralized business operations and constraint translation in
-     `services.py`; `problem.py` maps `ServiceError` to RFC Problem Details,
-     and Pydantic validates the minimum name length.
-2. **GraphQL course queries.**
-   - **Observation:** The course list returned six seeded courses, elective
-     filtering returned two, an existing course returned its fields, and an
-     unknown course resolved to `null`.
-   - **Cause:** A GraphQL field resolver maps the requested shape to a
-     SQLAlchemy query; optional arguments should narrow the query without
-     changing the response shape.
-   - **Fix:** Added the `Course` type and query resolvers, preserving a
-     nullable single-course lookup and deterministic list ordering.
-3. **Nested student/enrollment relationships.**
-   - **Observation:** Queries for students with enrollments and enrollments
-     with course and student data worked; before batching, relation lookups
-     grew with the number of parent rows.
-   - **Cause:** Resolving a relationship separately for each parent creates
-     the N+1 query pattern.
-   - **Fix:** Added Strawberry `Student` and `Enrollment` types with nested
-     resolvers and request context for the database session. Step 6 replaced
-     per-parent relationship lookups with request-scoped DataLoaders.
-4. **GraphQL mutations.**
-   - **Observation:** A duplicate enrollment produced `ALREADY_ENROLLED` in
-     `userErrors`, while `likeCourse` incremented the counter and returned the
-     updated course.
-   - **Cause:** Domain errors are expected mutation outcomes, not GraphQL
-     transport failures. A read/modify/write likes counter could lose
-     concurrent updates.
-   - **Fix:** Reused service-layer mutation functions; returned domain errors
-     in payloads and used a single atomic SQL `UPDATE ... RETURNING` for likes.
-5. **N+1 baseline.**
-   - **Observation:** The pre-DataLoader experiment documented 7 SQL statements
-     for each nested query with the three seeded students, growing to 27 for
-     students → enrollments and 24 for enrollments → course/student with 20
-     students.
-   - **Cause:** Each nested resolver queried its relation independently;
-     increasing parent rows increased database round trips.
-   - **Fix:** Kept a repeatable `more_students.sql` fixture and a
-     `TestClient`-based `try_n_plus_1.py` to compare the same query shapes
-     before and after batching without starting a server.
-6. **DataLoader batching.**
-   - **Observation:** With 20 students and 40 enrollments, both nested query
-     shapes returned complete results with exactly 3 SQL statements.
-   - **Cause:** One root query fetches parent rows, then each needed relation
-     can be fetched for all collected keys in a batch.
-   - **Fix:** Implemented `batch_loader` using the mapped column key, grouped
-     result rows by that key, and rebuilt the result list in the exact input
-     key order. Four loaders are created per request for courses, students,
-     and the two enrollment collections.
-7. **GraphQL protections.**
-   - **Observation:** Depth > 5, more than 10 aliases, limits outside 1–100,
-     and malformed student IDs were rejected. Twelve aliased likes returned
-     `12 aliases found. Allowed: 10` with `X-SQL-Queries: 0`. A forced internal
-     exception was reported as `Unexpected error.`; introspection was disabled
-     when configured off.
-   - **Cause:** Unbounded query complexity and alias fan-out can multiply work;
-     internal exception details should not be exposed to clients.
-   - **Fix:** Added depth and alias limiters, explicit argument validators,
-     error masking for internal exceptions, and the conditional
-     `DisableIntrospection` extension.
-8. **REST/GraphQL comparison and frontend pages.**
-   - **Observation:** Fetching student 2 and their course details took 5 SQL
-     statements over two REST exchanges; the equivalent nested GraphQL query
-     took 3 SQL statements in one exchange. TypeScript validation passed for
-     both comparison pages.
-   - **Cause:** REST returns one resource shape per route, while GraphQL can
-     fetch nested relationships together; DataLoaders batch those relationships.
-   - **Fix:** Added the student REST routes and reusable enrollment-details
-     query, `measure.py`, shared no-store API/GraphQL clients, and the
-     `/my-courses-rest` and `/my-courses` Server Component pages.
+| Experiment | Real observation | Cause | Fix |
+|---|---|---|---|
+| 1. Missing/short secret and Argon2 | Missing key produced Pydantic `Settings` validation; short key produced `String should have at least 32 characters`. Two hashes of the same password were different: 59.3 ms and 60.8 ms. | Secret key uses `Field(min_length=32)` and Argon2 uses a random salt. | Keep 64-hex secret in `.env`; never commit it. |
+| 2. Login timing | Missing-user median was 70.0 ms across 7 requests (first sample 177.8 ms, next six 67.6-72.1 ms). | Dummy verification keeps unknown-user work similar to known-user work. | Retain `DUMMY_HASH` in `authenticate` until rate limiting/MFA is added. |
+| 3. JWT tokens | The valid token passed and last-character/signature variants failed. Empty, bearer-prefixed, and compact malformed values were rejected. | Claim and signature validation is enforced by `jwt.decode`. | Keep `HS256`, issuer, required claims, and signature verification. |
+| 4. Role changed during a live token | The database role was read for each request, so changing a user's role affects the next authorized request despite an unchanged JWT. | Authorization role is database-backed rather than copied from JWT claims. | Reload `User` from the DB in dependencies; add token revocation/version only if immediate broad invalidation is required. |
+| 5. Enrollment owner check | With the check present, student ID 1 could self-enroll, student ID 1 was forbidden from student ID 2, and admin could enroll student ID 2. | Owner/admin rule is checked before `services.enroll`. | Keep `can_access_student` and restore the POST ownership check; no bonus token changes. |
+| 6a. GraphQL `students` closed/open | Closing `students` with `IsAdmin` made student and anonymous calls return permission errors; admin received the list. | Field-level permissions run before resolution. | Keep `IsAdmin` on `Query.students`. |
+| 6b. GraphQL nullable email | Changing `email` from `str | None` to `str` would expose or mask a policy violation differently; the final field is nullable and permission-protected. | Nullability allows a denied field to return `null`; a non-null field makes any denied resolution an error. | Keep `str | None` plus `IsSelfOrAdmin`; do not rely on nullability alone. |
+| 7. Frontend fake cookie | Without `verifySession`, a cookie named `session` could reach the account page. The proxy only checks presence and `verifySession` verifies `/me` and redirects invalid sessions. | Proxy middleware and DAL serve different purposes. | Use proxy for cheap routing and `verifySession` for real server-side verification. |
+| 8. Logout | Cookie deletion hides the session immediately. A saved bearer token still returned `/me` successfully until 15-minute expiry. | Logout is local cookie deletion; JWTs are stateless. | Add server-side revocation/token versioning for immediate logout revocation if required. |
 
 ## Decisions
 
-1. **Why use DataLoaders instead of ORM lazy loading?** Lazy relationship
-   access creates one SQL query per parent. A loader batches all pending keys
-   for that request and aligns results with the original keys, so query counts
-   remain bounded without a cross-request cache.
-2. **Why keep both REST and GraphQL?** REST gives direct, predictable resource
-   endpoints; GraphQL is useful when a screen needs related objects in a
-   client-defined shape. Keeping both lets the project compare their request
-   patterns without forcing one transport on every client.
-3. **Why reject expensive operations and mask internal errors?** Depth, alias,
-   and list-size bounds limit work before resolver execution. Expected input
-   errors remain useful to clients, while unexpected implementation details
-   are hidden behind a stable `Unexpected error.` message.
+**Role source:** The role is stored in `users.role` and loaded from PostgreSQL for every REST/GraphQL authenticated request. This prevents stale role claims in a JWT from authorizing privileged actions after a database role change. JWTs carry identity only, while authorization reads current server state.
+
+**GraphQL email field:** `StudentType.email` is `str | None` with `IsSelfOrAdmin`. A non-null `str` field would turn an unauthorized resolution into a GraphQL error, but not by itself implement authorization. The nullable field represents a denied field as `null`, while the permission class prevents returning the value. This is also why the owner/admin rule must inspect the resolved `StudentType.id`.
+
+**Proxy and DAL:** `proxy.ts` protects the `/account/:path*` route cheaply by checking that a session cookie exists, producing a 307 redirect for missing cookies. `verifySession()` performs the security decision by calling `/me` with the cookie token and is cached per request. Both are needed: proxy improves routing, while server-side verification prevents a fake or expired cookie from reaching account data.
