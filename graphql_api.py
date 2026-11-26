@@ -27,6 +27,8 @@ import services
 from config import settings
 from db import get_db
 from models import Course, Enrollment, Student
+from models import User
+from auth import get_optional_user, can_access_student
 
 # ---------------------------------------------------------------------------
 # DataLoader factory
@@ -91,9 +93,10 @@ def should_mask(error: GraphQLError) -> bool:
 class Context(strawberry.fastapi.BaseContext):
     """Per-request GraphQL context with one DB session and four DataLoaders."""
 
-    def __init__(self, db: Session) -> None:
+    def __init__(self, db: Session, user: User | None = None) -> None:
         super().__init__()
         self.db = db
+        self.user = user
         # one-row loaders (PK lookup)
         self.course_loader: DataLoader = batch_loader(db, Course.id)
         self.student_loader: DataLoader = batch_loader(db, Student.id)
@@ -108,13 +111,44 @@ class Context(strawberry.fastapi.BaseContext):
 
 async def get_context(
     db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User | None, Depends(get_optional_user)],
 ) -> Context:
-    return Context(db=db)
+    return Context(db=db, user=user)
 
 
 # ---------------------------------------------------------------------------
 # GraphQL types
 # ---------------------------------------------------------------------------
+
+
+class IsAuthenticated(strawberry.BasePermission):
+    message = "Authentication required"
+
+    def has_permission(self, source, info: Info, **kwargs) -> bool:
+        return info.context.user is not None
+
+
+class IsAdmin(strawberry.BasePermission):
+    message = "Admin role required"
+
+    def has_permission(self, source, info: Info, **kwargs) -> bool:
+        user = info.context.user
+        return user is not None and user.role == "admin"
+
+
+class IsSelfOrAdmin(strawberry.BasePermission):
+    message = "You can view only your own student record"
+
+    def has_permission(self, source, info: Info, **kwargs) -> bool:
+        user = info.context.user
+        return user is not None and can_access_student(user, int(source.id))
+
+
+@strawberry.type(name="User")
+class UserType:
+    id: strawberry.ID
+    email: str
+    role: str
 
 
 @strawberry.type(name="Course")
@@ -139,7 +173,7 @@ class CourseType:
 class StudentType:
     id: strawberry.ID
     name: str
-    email: str
+    email: str | None = strawberry.field(permission_classes=[IsSelfOrAdmin])
 
     @strawberry.field
     async def enrollments(self, info: Info) -> list[EnrollmentType]:
@@ -213,6 +247,15 @@ def _as_user_errors(err: services.ServiceError) -> list[UserError]:
 
 @strawberry.type
 class Query:
+    @strawberry.field(permission_classes=[IsAuthenticated])
+    def me(self, info: Info) -> UserType:
+        user: User = info.context.user
+        return UserType(
+            id=strawberry.ID(str(user.id)),
+            email=user.email,
+            role=user.role,
+        )
+
     @strawberry.field
     def courses(
         self,
@@ -233,7 +276,7 @@ class Query:
         row = info.context.db.get(Course, str(id))
         return _to_course_type(row) if row else None
 
-    @strawberry.field
+    @strawberry.field(permission_classes=[IsAdmin])
     def students(self, info: Info, limit: int = 20) -> list[StudentType]:
         check_limit(limit)
         db: Session = info.context.db

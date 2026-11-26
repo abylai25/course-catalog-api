@@ -21,13 +21,21 @@ After DataLoaders (20 students):
 from fastapi.testclient import TestClient
 
 from main import app
+from db import SessionLocal
+from models import User
+from security import create_access_token
+from sqlalchemy import select
 
 client = TestClient(app)
+with SessionLocal() as db:
+    admin = db.scalar(select(User).where(User.email == "admin@example.com"))
+assert admin is not None
+headers = {"Authorization": f"Bearer {create_access_token(admin.id)}"}
 
 
 def gql(query: str) -> tuple[dict, int]:
     """Return (body, SQL count) for an in-process GraphQL POST."""
-    r = client.post("/graphql", json={"query": query})
+    r = client.post("/graphql", json={"query": query}, headers=headers)
     r.raise_for_status()
     sql = int(r.headers.get("x-sql-queries", "-1"))
     return r.json(), sql
@@ -77,11 +85,11 @@ if (
     or data_b.get("errors")
     or n_students != 20
     or n_enrollments != 40
-    or sql_a != 3
-    or sql_b != 3
+    or sql_a != 4
+    or sql_b != 4
 ):
     print(
-        "Expected 20 students, 40 enrollments, and 3 SQL queries per query; "
+          "Expected 20 students, 40 enrollments, and 4 SQL queries per authenticated query; "
         f"got {n_students}, {n_enrollments}, {sql_a}, and {sql_b}."
     )
     raise SystemExit(1)

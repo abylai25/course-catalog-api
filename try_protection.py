@@ -4,12 +4,20 @@ import logging
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from main import app
+from db import SessionLocal
+from models import User
+from security import create_access_token
 
 logging.disable(logging.CRITICAL)
 
 client = TestClient(app)
+with SessionLocal() as db:
+    admin = db.scalar(select(User).where(User.email == "admin@example.com"))
+assert admin is not None
+headers = {"Authorization": f"Bearer {create_access_token(admin.id)}"}
 
 deep_query = """
 {
@@ -45,7 +53,7 @@ dangerous_queries = [
 
 failed = 0
 for label, query, expected in dangerous_queries:
-    response = client.post("/graphql", json={"query": query})
+    response = client.post("/graphql", json={"query": query}, headers=headers)
     errors = response.json().get("errors", [])
     ok = response.status_code == 200 and errors and expected.lower() in str(errors).lower()
     failed += not ok
@@ -64,6 +72,7 @@ with patch("services.like_course", side_effect=RuntimeError("private details")):
               }
             """
         },
+        headers=headers,
     )
 masked = response.json().get("errors", [])
 ok = (
