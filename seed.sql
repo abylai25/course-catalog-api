@@ -2,7 +2,7 @@
 -- Resets all catalog rows and resets identity counters to 1.
 -- Run:  psql -h localhost -U catalog_app -d course_catalog -f seed.sql
 
-TRUNCATE enrollments, students, courses RESTART IDENTITY;
+TRUNCATE users, enrollments, students, courses RESTART IDENTITY;
 
 INSERT INTO courses (id, title, description, credits, is_elective, likes, level) VALUES
   ('modern-frontend',   'Modern Frontend: React & Next.js',

@@ -16,3 +16,7 @@ strawberry-graphql[fastapi]>=0.243.0,<1.0
 
 # HTTP client used by try_errors.py
 httpx>=0.27.0,<1.0
+
+# Authentication
+pyjwt
+pwdlib[argon2]

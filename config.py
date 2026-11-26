@@ -1,4 +1,5 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field
 
 
 class Settings(BaseSettings):
@@ -7,6 +8,8 @@ class Settings(BaseSettings):
     database_url: str
     sql_echo: bool = False
     graphql_introspection: bool = True
+    secret_key: str = Field(min_length=32)
+    access_token_minutes: int = 15
 
 
 settings = Settings()
